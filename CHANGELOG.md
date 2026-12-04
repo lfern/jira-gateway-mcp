@@ -8,6 +8,8 @@ git.
 
 ## [Sin publicar]
 
+## [0.9.0] - 2026-12-04
+
 ### Añadido
 - `list_pull_requests`: PRs de cualquier estado creados o cambiados desde
   una fecha (`updated_since`, ISO 8601), en una sola llamada. Filtra por
@@ -17,6 +19,9 @@ git.
   un estado o un límite inválidos fallan sin llamar a Bitbucket.
 - `list_repositories`: los repos permitidos (`BITBUCKET_ALLOWED_REPOS`) con
   `slug` y `default`, sin llamar a Bitbucket.
+
+### Cambiado
+- README: el ejemplo de instalación con `uvx` apunta a `v0.9.0`.
 
 ## [0.8.0] - 2026-11-10
 
@@ -202,7 +207,8 @@ git.
   libre. `start_task` estaba escrito pero no quedaba registrado como tool
   (corregido en la 0.2.0).
 
-[Sin publicar]: https://github.com/lfern/jira-gateway-mcp/compare/v0.8.0...HEAD
+[Sin publicar]: https://github.com/lfern/jira-gateway-mcp/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/lfern/jira-gateway-mcp/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/lfern/jira-gateway-mcp/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/lfern/jira-gateway-mcp/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/lfern/jira-gateway-mcp/compare/v0.5.0...v0.6.0
