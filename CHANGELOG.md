@@ -8,6 +8,16 @@ git.
 
 ## [Sin publicar]
 
+### Añadido
+- `list_pull_requests`: PRs de cualquier estado creados o cambiados desde
+  una fecha (`updated_since`, ISO 8601), en una sola llamada. Filtra por
+  `states`, pagina con `next` y corta en `limit` (por defecto 100, tope
+  500) con `truncated: true`. Trae `created_on`, `updated_on`, `closed_by`
+  y la descripción si el listado la trae, sin una llamada por PR. Una fecha,
+  un estado o un límite inválidos fallan sin llamar a Bitbucket.
+- `list_repositories`: los repos permitidos (`BITBUCKET_ALLOWED_REPOS`) con
+  `slug` y `default`, sin llamar a Bitbucket.
+
 ## [0.8.0] - 2026-11-10
 
 ### Cambiado

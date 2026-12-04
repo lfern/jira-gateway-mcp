@@ -814,6 +814,66 @@ def get_pull_request(pr_id: int, repo_slug: str | None = None) -> dict:
 
 
 @mcp.tool()
+def list_pull_requests(
+    updated_since: str,
+    repo_slug: str | None = None,
+    states: list[str] | None = None,
+    limit: int = 100,
+) -> dict:
+    """Lista los pull requests del repo (por defecto BITBUCKET_DEFAULT_REPO)
+    creados o cambiados desde `updated_since` (updated_on >= esa fecha), en
+    cualquier estado, del más reciente al más antiguo. Útil para resumir los
+    PR de un periodo (el último día laborable, los últimos N días...).
+
+    - `updated_since`: fecha ISO 8601, ej. '2026-12-03' (medianoche UTC) o
+      '2026-12-03T00:00:00+01:00'. Obligatoria.
+    - `states`: estados a incluir, por defecto todos: OPEN, MERGED,
+      DECLINED, SUPERSEDED.
+    - `limit`: máximo de PR devueltos (por defecto 100, tope 500). Si hay
+      más, `truncated` es true.
+
+    Cada PR trae id, título, ramas, autor, estado, `created_on`,
+    `updated_on`, `closed_by` (quien lo mergeó o rechazó, o null) y
+    `description` si el listado de Bitbucket la trae (si no, null: usa
+    get_pull_request). Bitbucket no da fecha de merge: en un PR mergeado,
+    `updated_on` es lo más parecido. Solo lectura."""
+    if _bitbucket is None:
+        return _bitbucket_unavailable()
+
+    resolved_repo = _resolve_bb_repo(repo_slug)
+    if not resolved_repo:
+        return {"error": "falta repo_slug (o configura BITBUCKET_DEFAULT_REPO en el .env)."}
+
+    try:
+        return _bitbucket.list_pull_requests(resolved_repo, updated_since, states, limit)
+    except BitbucketError as e:
+        return {"error": str(e)}
+
+
+@mcp.tool()
+def list_repositories() -> list[dict]:
+    """Repos de Bitbucket a los que este gateway deja acceder
+    (BITBUCKET_ALLOWED_REPOS), cada uno con `slug` y `default` (true si es
+    BITBUCKET_DEFAULT_REPO, el que usan las tools cuando no pasas
+    `repo_slug`). Sirve para recorrer todos los repos sin tener la lista a
+    mano. No llama a Bitbucket. Solo lectura."""
+    if _bitbucket is None:
+        return [_bitbucket_unavailable()]
+
+    if not _cfg.bitbucket_allowed_repos:
+        return [{
+            "error": (
+                "no hay repos permitidos configurados (BITBUCKET_ALLOWED_REPOS "
+                "vacío en el .env del servicio)."
+            )
+        }]
+    return [
+        {"slug": slug, "default": slug == _cfg.bitbucket_default_repo}
+        for slug in _cfg.bitbucket_allowed_repos
+    ]
+
+
+@mcp.tool()
 def run_pipeline(
     pattern: str,
     ref_name: str = "pre",

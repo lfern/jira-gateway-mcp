@@ -9,8 +9,9 @@ pasos), `assign_task` (solo a ti y solo si está sin asignar), `start_task`,
 en dos pasos; corregir y borrar, solo tus entradas), y
 `list_pending_attachments` y `add_attachments` para adjuntar ficheros
 desde una bandeja (confirmación en dos pasos) para Jira; y, si Bitbucket está configurado, `create_pull_request` (también con
-confirmación en dos pasos), `list_open_pull_requests` y `get_pull_request`
-para pull requests, más `run_pipeline` (confirmación en dos pasos, allowlist
+confirmación en dos pasos), `list_open_pull_requests`, `list_pull_requests`
+y `get_pull_request` para pull requests, `list_repositories` para ver los
+repos permitidos, más `run_pipeline` (confirmación en dos pasos, allowlist
 dura de patrones) y `get_pipeline` para lanzar pipelines custom de
 Bitbucket Cloud. Alcance deliberadamente acotado a Jira y Bitbucket (PRs y
 pipelines custom) — git (rama, commits, push, historial) lo sigue
@@ -406,6 +407,21 @@ haciendo tú o Bitbucket en el momento del merge):
   Bitbucket, sin el límite de 50).
 - `get_pull_request(pr_id, repo_slug=None)` — solo lectura, detalle de un PR
   por id, con sus `reviewers` (nombre y `account_id`).
+- `list_pull_requests(updated_since, repo_slug=None, states=None, limit=100)`
+  — solo lectura, PRs creados o cambiados desde `updated_since`
+  (`updated_on >= updated_since`), en cualquier estado, del más reciente al
+  más antiguo. `updated_since` es una fecha ISO 8601 (`2026-12-03` =
+  medianoche UTC, o `2026-12-03T00:00:00+01:00`); si no es válida, falla
+  sin llamar a Bitbucket. `states` filtra por `OPEN`, `MERGED`, `DECLINED`
+  y `SUPERSEDED` (por defecto, todos). `limit` tiene un tope de 500; si hay
+  más PRs, `truncated: true`. Cada PR trae `created_on`, `updated_on`,
+  `closed_by` (quien lo mergeó o rechazó, o `null`) y `description` solo si
+  el listado de Bitbucket la trae (si no, `null`; para eso está
+  `get_pull_request`). Bitbucket no da fecha de merge: en un PR mergeado,
+  `updated_on` es lo más parecido.
+- `list_repositories()` — los repos de `BITBUCKET_ALLOWED_REPOS`, cada uno
+  con `slug` y `default` (si es `BITBUCKET_DEFAULT_REPO`). No llama a
+  Bitbucket. Útil para recorrer todos los repos sin mantener la lista a mano.
 
 `repo_slug` está siempre restringido a la allowlist `BITBUCKET_ALLOWED_REPOS`
 del `.env` — un repo fuera de esa lista falla sin tocar Bitbucket, y una
@@ -525,7 +541,9 @@ falta ir a adivinarlo desde un 403 pelado.
    estuviera abierto para esa rama si lo había. Si no está configurado,
    abres el PR a mano como hasta ahora.
 14. "¿Qué PRs hay abiertos en refunder-react?" → `list_open_pull_requests`.
-   "¿Cómo va el PR 87?" → `get_pull_request`. Ambas de solo lectura.
+   "¿Cómo va el PR 87?" → `get_pull_request`. "¿Qué PRs se movieron desde el
+   3 de diciembre?" → `list_pull_requests(updated_since="2026-12-03")`, una vez
+   por repo de `list_repositories` si quieres todos. Todas de solo lectura.
 
 Nota sobre la confirmación: además del preview de `create_task`, Claude Code
 ya te pide aprobación antes de ejecutar cualquier llamada a un MCP no

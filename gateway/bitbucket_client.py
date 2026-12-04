@@ -6,6 +6,7 @@ lanzar/leer pipelines custom que ya estén en su allowlist (confirmación en
 dos pasos en server.py para lo que escribe).
 """
 import re
+from datetime import datetime, timezone
 
 import requests
 
@@ -28,6 +29,12 @@ _REVIEWER_RE = re.compile(r"^[A-Za-z0-9{}:._@+-]{1,128}$")
 _MAX_REVIEWERS = 10
 # Tope de páginas al listar miembros/default reviewers (100 por página).
 _MAX_PAGES = 20
+
+
+# Estados de PR que admite list_pull_requests (los de Bitbucket Cloud).
+PR_STATES = ("OPEN", "MERGED", "DECLINED", "SUPERSEDED")
+_PR_LIST_PAGELEN = 50
+_PR_LIST_MAX_LIMIT = 500
 
 
 class BitbucketError(Exception):
@@ -76,6 +83,57 @@ def validate_pipeline_pattern(pattern: str, cfg: Config) -> None:
 def validate_ref_type(ref_type: str) -> None:
     if ref_type not in ("branch", "tag"):
         raise BitbucketError(f"ref_type inválido: {ref_type!r} (debe ser 'branch' o 'tag')")
+
+
+def parse_updated_since(value: str) -> datetime:
+    """Fecha ISO 8601 a datetime con zona, en UTC. Solo fecha
+    (`2026-12-03`) = medianoche UTC; fecha y hora sin zona = UTC."""
+    if not isinstance(value, str) or not value.strip():
+        raise BitbucketError(f"updated_since inválido: {value!r} (usa una fecha ISO 8601, ej. 2026-12-03)")
+    try:
+        parsed = datetime.fromisoformat(value.strip())
+    except ValueError:
+        raise BitbucketError(
+            f"updated_since inválido: {value!r} (usa una fecha ISO 8601, ej. 2026-12-03 "
+            "o 2026-12-03T00:00:00+01:00)"
+        ) from None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+
+def normalize_pr_states(states: list[str] | None) -> list[str]:
+    """None = todos. Pasa a mayúsculas, quita repetidos y rechaza estados
+    que no existen (así nada raro llega a la query BBQL)."""
+    if states is None:
+        return list(PR_STATES)
+    if isinstance(states, str) or not states:
+        raise BitbucketError(f"states inválido: {states!r}. Usa una lista con alguno de {list(PR_STATES)}")
+    result: list[str] = []
+    for raw in states:
+        value = raw.strip().upper() if isinstance(raw, str) else raw
+        if value not in PR_STATES:
+            raise BitbucketError(f"estado de PR inválido: {raw!r}. Válidos: {list(PR_STATES)}")
+        if value not in result:
+            result.append(value)
+    return result
+
+
+def validate_pr_limit(limit: int) -> int:
+    """Entre 1 y 500; por encima de 500 se recorta a 500."""
+    if isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0:
+        raise BitbucketError(f"limit inválido: {limit!r} (entero entre 1 y {_PR_LIST_MAX_LIMIT})")
+    return min(limit, _PR_LIST_MAX_LIMIT)
+
+
+def _parse_api_datetime(value: str | None) -> datetime | None:
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
 
 
 def validate_build_number(build_number: int) -> int:
@@ -271,6 +329,80 @@ class BitbucketClient:
             "url": pr["links"]["html"]["href"],
             "created_on": pr.get("created_on"),
             "updated_on": pr.get("updated_on"),
+        }
+
+    def list_pull_requests(
+        self,
+        repo_slug: str,
+        updated_since: str,
+        states: list[str] | None = None,
+        limit: int = 100,
+    ) -> dict:
+        """Solo lectura. PR de cualquier estado con updated_on >=
+        updated_since, del más reciente al más antiguo, en una sola llamada
+        a la tool (pagina con `next`). Todo se valida antes de tocar
+        Bitbucket. Como con `q` Bitbucket ignora el parámetro `state`, los
+        estados van también dentro de la query; y por si acaso se vuelve a
+        filtrar aquí por estado y fecha. No pide cada PR aparte: la
+        descripción solo sale si el listado ya la trae."""
+        validate_repo_slug(repo_slug, self.cfg)
+        since = parse_updated_since(updated_since)
+        wanted_states = normalize_pr_states(states)
+        limit = validate_pr_limit(limit)
+
+        since_text = since.isoformat()
+        state_query = " OR ".join(f'state = "{st}"' for st in wanted_states)
+        params: dict | None = {
+            "state": wanted_states,
+            "q": f"({state_query}) AND updated_on >= {since_text}",
+            "sort": "-updated_on",
+            "pagelen": _PR_LIST_PAGELEN,
+        }
+        url = f"{self._repo_url(repo_slug)}/pullrequests"
+        action = f"listar PRs de {repo_slug}"
+
+        found: list[dict] = []
+        # Se busca uno de más para saber si hay truncado.
+        max_pages = limit // _PR_LIST_PAGELEN + 2
+        has_more = False
+        for _ in range(max_pages):
+            resp = requests.get(url, headers=self._headers(), params=params, timeout=15)
+            _raise_for_status(resp, action)
+            body = resp.json()
+            for pr in body.get("values", []):
+                if pr.get("state") not in wanted_states:
+                    continue
+                updated = _parse_api_datetime(pr.get("updated_on"))
+                if updated is not None and updated < since:
+                    continue
+                found.append(pr)
+            url = body.get("next")
+            if len(found) > limit:
+                break
+            if not url:
+                break
+            params = None  # `next` ya trae la query completa
+        else:
+            has_more = bool(url)
+
+        return {
+            "repo_slug": repo_slug,
+            "updated_since": since_text,
+            "truncated": has_more or len(found) > limit,
+            "result": [self._listed_pr(pr) for pr in found[:limit]],
+        }
+
+    def _listed_pr(self, pr: dict) -> dict:
+        closed_by = pr.get("closed_by")
+        compact = self._compact_pr(pr)
+        url = compact.pop("url")
+        return {
+            **compact,
+            "created_on": pr.get("created_on"),
+            "updated_on": pr.get("updated_on"),
+            "closed_by": closed_by.get("display_name") if isinstance(closed_by, dict) else None,
+            "description": pr.get("description"),
+            "url": url,
         }
 
     def find_open_pr_for_branch(self, repo_slug: str, source_branch: str) -> dict | None:
