@@ -8,6 +8,15 @@ git.
 
 ## [Sin publicar]
 
+### Cambiado
+- `get_pipeline` devuelve también qué se construyó (rama o tag, `commit`,
+  `selector_type`, `pattern` y `pull_request` en pipelines de PR), quién y
+  cómo lo lanzó (`trigger`, `creator`), fechas y duración, los pasos
+  (`steps`) y el primer paso fallido (`failed_step`) con el final de su log
+  (`log_tail`, parámetro nuevo `log_lines`: por defecto 80, tope 300, 0 =
+  sin log). Si los pasos o el log no se pueden leer, devuelve el resto con
+  `warnings`. Los campos de antes no cambian.
+
 ## [0.9.0] - 2026-12-04
 
 ### Añadido

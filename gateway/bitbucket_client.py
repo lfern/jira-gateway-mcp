@@ -1,9 +1,10 @@
 """
 Todo lo que este módulo NO expone, el agente no puede hacerlo: nada de
 merge, approve, decline ni push de PRs; nada de parar, cancelar ni relanzar
-pipelines. Solo crear/leer PRs (con revisores explícitos opcionales) y
-lanzar/leer pipelines custom que ya estén en su allowlist (confirmación en
-dos pasos en server.py para lo que escribe).
+pipelines. Solo crear/leer PRs (con revisores explícitos opcionales),
+lanzar pipelines custom que ya estén en su allowlist (confirmación en dos
+pasos en server.py para lo que escribe) y leer pipelines (estado, pasos y
+el final del log del paso que falla).
 """
 import re
 from datetime import datetime, timezone
@@ -35,6 +36,15 @@ _MAX_PAGES = 20
 PR_STATES = ("OPEN", "MERGED", "DECLINED", "SUPERSEDED")
 _PR_LIST_PAGELEN = 50
 _PR_LIST_MAX_LIMIT = 500
+
+
+# get_pipeline: resultados de paso que cuentan como fallo, y cuánto log se
+# lee del paso fallido (solo el final, con Range).
+_FAILED_STEP_RESULTS = ("FAILED", "ERROR")
+_DEFAULT_LOG_LINES = 80
+_MAX_LOG_LINES = 300
+_LOG_TAIL_BYTES = 64 * 1024
+_ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 
 
 class BitbucketError(Exception):
@@ -134,6 +144,13 @@ def _parse_api_datetime(value: str | None) -> datetime | None:
     except ValueError:
         return None
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+
+def validate_log_lines(log_lines: int) -> int:
+    """Entre 0 y 300; 0 = sin log; por encima de 300 se recorta a 300."""
+    if isinstance(log_lines, bool) or not isinstance(log_lines, int) or log_lines < 0:
+        raise BitbucketError(f"log_lines inválido: {log_lines!r} (entero entre 0 y {_MAX_LOG_LINES})")
+    return min(log_lines, _MAX_LOG_LINES)
 
 
 def validate_build_number(build_number: int) -> int:
@@ -572,10 +589,15 @@ class BitbucketClient:
             ),
         }
 
-    def get_pipeline(self, repo_slug: str, build_number: int) -> dict:
-        """Solo lectura."""
+    def get_pipeline(self, repo_slug: str, build_number: int, log_lines: int = _DEFAULT_LOG_LINES) -> dict:
+        """Solo lectura. Estado del pipeline más lo necesario para
+        diagnosticarlo sin abrir Bitbucket: rama/tag o PR, commit, pipeline
+        custom, pasos y, si un paso ha fallado, el final de su log
+        (`log_lines` líneas; 0 = sin log). Si fallan las llamadas de pasos o
+        log, se devuelve igual lo principal con `warnings`."""
         validate_repo_slug(repo_slug, self.cfg)
         build_number = validate_build_number(build_number)
+        log_lines = validate_log_lines(log_lines)
 
         resp = requests.get(
             f"{self._repo_url(repo_slug)}/pipelines/{build_number}",
@@ -586,13 +608,104 @@ class BitbucketClient:
 
         pipeline = resp.json()
         state = pipeline.get("state") or {}
-        return {
+        creator = pipeline.get("creator")
+        result = {
             "build_number": pipeline["build_number"],
             "uuid": pipeline["uuid"],
             "state": state.get("name"),
             "result": (state.get("result") or {}).get("name"),
+            **_pipeline_target(pipeline.get("target") or {}),
+            "trigger": (pipeline.get("trigger") or {}).get("name"),
+            "creator": creator.get("display_name") if isinstance(creator, dict) else None,
+            "created_on": pipeline.get("created_on"),
+            "completed_on": pipeline.get("completed_on"),
+            "duration_seconds": pipeline.get("duration_in_seconds"),
             "url": (
                 f"https://bitbucket.org/{self.cfg.bitbucket_workspace}/"
                 f"{repo_slug}/pipelines/results/{pipeline['build_number']}"
             ),
         }
+
+        warnings: list[str] = []
+        pipeline_url = f"{self._repo_url(repo_slug)}/pipelines/{pipeline['uuid']}"
+        try:
+            raw_steps = self._get_all_pages(
+                f"{pipeline_url}/steps/",
+                f"leer los pasos del pipeline {build_number} de {repo_slug}",
+                "read:pipeline:bitbucket",
+            )
+        except (BitbucketError, requests.RequestException) as e:
+            raw_steps = None
+            warnings.append(f"No se pudieron leer los pasos: {e}")
+
+        if raw_steps is not None:
+            result["steps"] = [_compact_step(s) for s in raw_steps]
+            failed = next(
+                (s for s in raw_steps if _step_result(s) in _FAILED_STEP_RESULTS), None
+            )
+            result["failed_step"] = None
+            if failed is not None:
+                failed_step = {"name": failed.get("name"), "result": _step_result(failed)}
+                if log_lines:
+                    try:
+                        failed_step["log_tail"] = self._step_log_tail(
+                            f"{pipeline_url}/steps/{failed['uuid']}/log", log_lines
+                        )
+                    except (BitbucketError, requests.RequestException) as e:
+                        warnings.append(f"No se pudo leer el log del paso {failed.get('name')!r}: {e}")
+                result["failed_step"] = failed_step
+
+        if warnings:
+            result["warnings"] = warnings
+        return result
+
+    def _step_log_tail(self, url: str, lines: int) -> str:
+        """Últimas `lines` líneas del log de un paso. Pide solo el final con
+        Range (Bitbucket redirige a otro host para el fichero y requests no
+        reenvía la cabecera Authorization en ese salto). Sin colores ANSI."""
+        headers = {**self._headers(), "Range": f"bytes=-{_LOG_TAIL_BYTES}"}
+        resp = requests.get(url, headers=headers, timeout=30)
+        if resp.status_code == 416:  # log vacío: no hay bytes que pedir
+            return ""
+        _raise_for_scope_status(resp, "leer el log del paso", "read:pipeline:bitbucket")
+        text = _ANSI_RE.sub("", resp.content[-_LOG_TAIL_BYTES:].decode("utf-8", errors="replace"))
+        all_lines = text.splitlines()
+        if len(resp.content) >= _LOG_TAIL_BYTES:
+            all_lines = all_lines[1:]  # trozo final de un log largo: la primera puede venir cortada
+        return "\n".join(all_lines[-lines:])
+
+
+def _step_result(step: dict) -> str | None:
+    return ((step.get("state") or {}).get("result") or {}).get("name")
+
+
+def _compact_step(step: dict) -> dict:
+    return {
+        "name": step.get("name"),
+        "state": (step.get("state") or {}).get("name"),
+        "result": _step_result(step),
+        "duration_seconds": step.get("duration_in_seconds"),
+    }
+
+
+def _pipeline_target(target: dict) -> dict:
+    """Qué se ha construido: rama/tag (o PR), commit y pipeline elegido."""
+    selector = target.get("selector") or {}
+    out = {
+        "ref_type": target.get("ref_type"),
+        "ref_name": target.get("ref_name"),
+        "commit": (target.get("commit") or {}).get("hash"),
+        "selector_type": selector.get("type"),
+        "pattern": selector.get("pattern"),
+        "pull_request": None,
+    }
+    if target.get("type") == "pipeline_pullrequest_target":
+        source = target.get("source")
+        out["ref_type"] = out["ref_type"] or "branch"
+        out["ref_name"] = out["ref_name"] or source
+        out["pull_request"] = {
+            "id": (target.get("pullrequest") or {}).get("id"),
+            "source": source,
+            "destination": target.get("destination"),
+        }
+    return out
