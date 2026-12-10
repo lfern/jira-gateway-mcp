@@ -8,6 +8,13 @@ git.
 
 ## [Sin publicar]
 
+### Añadido
+- `list_pull_request_comments`: los comentarios de un PR (autor, fechas,
+  texto, `parent_id` para los hilos, `inline` con fichero y líneas en los
+  comentarios sobre código, `resolved` y `url`), del más antiguo al más
+  nuevo, sin borrados ni borradores. Pagina con `next` hasta 500 y marca
+  `truncated`. Solo lectura, con el scope que ya tenía el token.
+
 ### Cambiado
 - `get_pipeline` devuelve también qué se construyó (rama o tag, `commit`,
   `selector_type`, `pattern` y `pull_request` en pipelines de PR), quién y

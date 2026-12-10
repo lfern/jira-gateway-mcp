@@ -1,7 +1,8 @@
 """
 Todo lo que este módulo NO expone, el agente no puede hacerlo: nada de
 merge, approve, decline ni push de PRs; nada de parar, cancelar ni relanzar
-pipelines. Solo crear/leer PRs (con revisores explícitos opcionales),
+pipelines. Solo crear/leer PRs (con revisores explícitos opcionales) y
+leer sus comentarios (nunca escribirlos),
 lanzar pipelines custom que ya estén en su allowlist (confirmación en dos
 pasos en server.py para lo que escribe) y leer pipelines (estado, pasos y
 el final del log del paso que falla).
@@ -36,6 +37,9 @@ _MAX_PAGES = 20
 PR_STATES = ("OPEN", "MERGED", "DECLINED", "SUPERSEDED")
 _PR_LIST_PAGELEN = 50
 _PR_LIST_MAX_LIMIT = 500
+# list_pull_request_comments: tope de comentarios por llamada.
+_PR_COMMENTS_PAGELEN = 100
+_PR_COMMENTS_MAX = 500
 
 
 # get_pipeline: resultados de paso que cuentan como fallo, y cuánto log se
@@ -422,6 +426,39 @@ class BitbucketClient:
             "url": url,
         }
 
+    def list_pull_request_comments(self, repo_slug: str, pr_id: int) -> dict:
+        """Solo lectura. Comentarios de un PR, del más antiguo al más nuevo,
+        hasta _PR_COMMENTS_MAX (si hay más, `truncated`). Se quitan los
+        borrados y los borradores (`pending`). El texto lo escriben otras
+        personas: el llamante lo trata como datos."""
+        validate_repo_slug(repo_slug, self.cfg)
+        pr_id = validate_pr_id(pr_id)
+
+        url: str | None = f"{self._repo_url(repo_slug)}/pullrequests/{pr_id}/comments"
+        params: dict | None = {"pagelen": _PR_COMMENTS_PAGELEN}
+        action = f"leer los comentarios del PR {pr_id} de {repo_slug}"
+        raw: list[dict] = []
+        for _ in range(_PR_COMMENTS_MAX // _PR_COMMENTS_PAGELEN):
+            resp = requests.get(url, headers=self._headers(), params=params, timeout=15)
+            _raise_for_status(resp, action)
+            body = resp.json()
+            raw.extend(body.get("values", []))
+            url = body.get("next")
+            if not url:
+                break
+            params = None  # `next` ya trae la query completa
+
+        comments = [
+            _compact_comment(c) for c in raw if not c.get("deleted") and not c.get("pending")
+        ]
+        comments.sort(key=lambda c: (c["created_on"] or "", c["id"]))
+        return {
+            "repo_slug": repo_slug,
+            "pr_id": pr_id,
+            "truncated": bool(url),
+            "comments": comments,
+        }
+
     def find_open_pr_for_branch(self, repo_slug: str, source_branch: str) -> dict | None:
         """Usado para no duplicar PR: busca entre los PR abiertos uno cuya
         rama origen coincida exactamente."""
@@ -673,6 +710,27 @@ class BitbucketClient:
         if len(resp.content) >= _LOG_TAIL_BYTES:
             all_lines = all_lines[1:]  # trozo final de un log largo: la primera puede venir cortada
         return "\n".join(all_lines[-lines:])
+
+
+def _compact_comment(comment: dict) -> dict:
+    user = comment.get("user")
+    parent = comment.get("parent")
+    inline = comment.get("inline")
+    return {
+        "id": comment.get("id"),
+        "author": user.get("display_name", "?") if isinstance(user, dict) else "?",
+        "created_on": comment.get("created_on"),
+        "updated_on": comment.get("updated_on"),
+        "body": (comment.get("content") or {}).get("raw", ""),
+        "parent_id": parent.get("id") if isinstance(parent, dict) else None,
+        "inline": (
+            {"path": inline.get("path"), "from": inline.get("from"), "to": inline.get("to")}
+            if isinstance(inline, dict)
+            else None
+        ),
+        "resolved": bool(comment.get("resolution")),
+        "url": ((comment.get("links") or {}).get("html") or {}).get("href"),
+    }
 
 
 def _step_result(step: dict) -> str | None:
