@@ -8,6 +8,8 @@ git.
 
 ## [Sin publicar]
 
+## [0.10.0] - 2026-12-10
+
 ### Añadido
 - `list_pull_request_comments`: los comentarios de un PR (autor, fechas,
   texto, `parent_id` para los hilos, `inline` con fichero y líneas en los
@@ -23,6 +25,7 @@ git.
   (`log_tail`, parámetro nuevo `log_lines`: por defecto 80, tope 300, 0 =
   sin log). Si los pasos o el log no se pueden leer, devuelve el resto con
   `warnings`. Los campos de antes no cambian.
+- README: el ejemplo de instalación con `uvx` apunta a `v0.10.0`.
 
 ## [0.9.0] - 2026-12-04
 
@@ -223,7 +226,8 @@ git.
   libre. `start_task` estaba escrito pero no quedaba registrado como tool
   (corregido en la 0.2.0).
 
-[Sin publicar]: https://github.com/lfern/jira-gateway-mcp/compare/v0.9.0...HEAD
+[Sin publicar]: https://github.com/lfern/jira-gateway-mcp/compare/v0.10.0...HEAD
+[0.10.0]: https://github.com/lfern/jira-gateway-mcp/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/lfern/jira-gateway-mcp/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/lfern/jira-gateway-mcp/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/lfern/jira-gateway-mcp/compare/v0.6.0...v0.7.0
