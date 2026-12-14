@@ -8,6 +8,8 @@ git.
 
 ## [Sin publicar]
 
+## [0.11.0] - 2026-12-14
+
 ### Añadido
 - `search_tasks`: busca tareas del proyecto de cualquier persona, para saber
   si alguien ya lleva una. Filtros opcionales: `text` (`text ~`, solo
@@ -17,6 +19,9 @@ git.
   Hasta 50 resultados por `updated` descendente, con `assignee` y
   `updated`. La JQL se sigue montando en el gateway; un filtro inválido
   falla sin llamar a Jira. Solo lectura.
+
+### Cambiado
+- README: el ejemplo de instalación con `uvx` apunta a `v0.11.0`.
 
 ## [0.10.0] - 2026-12-10
 
@@ -236,7 +241,8 @@ git.
   libre. `start_task` estaba escrito pero no quedaba registrado como tool
   (corregido en la 0.2.0).
 
-[Sin publicar]: https://github.com/lfern/jira-gateway-mcp/compare/v0.10.0...HEAD
+[Sin publicar]: https://github.com/lfern/jira-gateway-mcp/compare/v0.11.0...HEAD
+[0.11.0]: https://github.com/lfern/jira-gateway-mcp/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/lfern/jira-gateway-mcp/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/lfern/jira-gateway-mcp/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/lfern/jira-gateway-mcp/compare/v0.7.0...v0.8.0
