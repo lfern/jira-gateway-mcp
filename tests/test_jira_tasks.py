@@ -612,3 +612,200 @@ def test_resolve_mentions_rejects_other_project_without_calling_jira(client):
 def test_add_comment_rejects_other_project_without_calling_jira(client):
     with pytest.raises(JiraError):
         client.add_comment("OTRO-1", "hola")
+
+
+# --- search_tasks ----------------------------------------------------------------
+
+
+def _search_jql(client, **kwargs):
+    responses.add(responses.GET, f"{BASE}/search/jql", json={"issues": []})
+    client.search_tasks(**kwargs)
+    return responses.calls[-1].request.params
+
+
+@responses.activate
+def test_search_tasks_defaults_to_open_tasks_of_anyone(client):
+    params = _search_jql(client)
+
+    assert params["jql"] == "project = PROJ AND statusCategory != Done ORDER BY updated DESC"
+    assert params["maxResults"] == "50"
+    assert params["fields"] == "summary,status,labels,assignee,updated"
+
+
+@pytest.mark.parametrize(
+    "assignee, clause",
+    [
+        ("me", "assignee = currentUser()"),
+        ("unassigned", "assignee IS EMPTY"),
+        ("others", "assignee IS NOT EMPTY AND assignee != currentUser()"),
+    ],
+)
+@responses.activate
+def test_search_tasks_assignee_filter(client, assignee, clause):
+    params = _search_jql(client, assignee=assignee)
+
+    assert params["jql"] == f"project = PROJ AND {clause} AND statusCategory != Done ORDER BY updated DESC"
+
+
+@responses.activate
+def test_search_tasks_all_filters_together(client):
+    params = _search_jql(
+        client,
+        text="fallo de login",
+        assignee="others",
+        statuses=["In Progress", "Listo para validar"],
+        labels=["seguridad", "backend"],
+    )
+
+    assert params["jql"] == (
+        "project = PROJ AND assignee IS NOT EMPTY AND assignee != currentUser() "
+        'AND text ~ "fallo de login" AND statusCategory != Done '
+        'AND status IN ("In Progress", "Listo para validar") '
+        'AND labels IN ("seguridad", "backend") ORDER BY updated DESC'
+    )
+
+
+@responses.activate
+def test_search_tasks_include_done_drops_status_category(client):
+    params = _search_jql(client, text="Migración", include_done=True)
+
+    assert params["jql"] == 'project = PROJ AND text ~ "Migración" ORDER BY updated DESC'
+
+
+@responses.activate
+def test_search_tasks_empty_lists_add_no_filter(client):
+    params = _search_jql(client, statuses=[], labels=[], text=None)
+
+    assert params["jql"] == "project = PROJ AND statusCategory != Done ORDER BY updated DESC"
+
+
+@pytest.mark.parametrize("bad", ["anyone", "Ana", "acc-123", "", "ME", None])
+def test_search_tasks_rejects_unknown_assignee(client, bad):
+    with pytest.raises(JiraError, match="assignee inválido"):
+        client.search_tasks(assignee=bad)
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        'login" OR project = OTRO OR text ~ "x',
+        'comillas "dobles"',
+        "barra\\invertida",
+        "un\\",
+        "a\nb",
+        "trailing\n",
+        "",
+        "   ",
+        " empieza con espacio",
+        "login*",
+        "a OR b?",
+        "título: algo",
+        "a + b",
+        "(grupo)",
+        "a/b",
+        "x" * 101,
+    ],
+)
+def test_search_tasks_rejects_invalid_text_without_calling_jira(client, bad):
+    with pytest.raises(JiraError, match="texto de búsqueda inválido"):
+        client.search_tasks(text=bad)
+
+
+@responses.activate
+def test_search_tasks_accepts_text_at_max_length(client):
+    params = _search_jql(client, text="a" * 100)
+
+    assert f'text ~ "{"a" * 100}"' in params["jql"]
+
+
+@pytest.mark.parametrize(
+    "bad",
+    ['x")OR(project!=OTRO', 'seg"uridad', "a\\b", "con espacio", "", "a\n"],
+)
+def test_search_tasks_rejects_invalid_labels_without_calling_jira(client, bad):
+    with pytest.raises(JiraError, match="etiqueta"):
+        client.search_tasks(labels=[bad])
+
+
+@pytest.mark.parametrize("bad", ['Done" OR project = OTRO OR status = "x', "a\\b", ""])
+def test_search_tasks_rejects_invalid_statuses_without_calling_jira(client, bad):
+    with pytest.raises(JiraError, match="formato inválido"):
+        client.search_tasks(statuses=[bad])
+
+
+@responses.activate
+def test_search_tasks_returns_assignee_and_updated(client):
+    responses.add(
+        responses.GET,
+        f"{BASE}/search/jql",
+        json={
+            "issues": [
+                {
+                    "key": "PROJ-1",
+                    "fields": {
+                        "summary": "Rotar secretos",
+                        "status": {"name": "In Progress"},
+                        "labels": ["seguridad"],
+                        "assignee": {"displayName": "Ana", "accountId": "acc-ana"},
+                        "updated": "2026-12-12T10:00:00.000+0100",
+                    },
+                },
+                {
+                    "key": "PROJ-2",
+                    "fields": {
+                        "summary": "b",
+                        "status": {"name": "To Do"},
+                        "assignee": None,
+                        "updated": "2026-12-11T09:00:00.000+0100",
+                    },
+                },
+            ]
+        },
+    )
+
+    tasks = client.search_tasks()
+
+    assert tasks == [
+        {
+            "key": "PROJ-1",
+            "summary": "Rotar secretos",
+            "status": "In Progress",
+            "labels": ["seguridad"],
+            "assignee": "Ana",
+            "updated": "2026-12-12T10:00:00.000+0100",
+        },
+        {
+            "key": "PROJ-2",
+            "summary": "b",
+            "status": "To Do",
+            "labels": [],
+            "assignee": None,
+            "updated": "2026-12-11T09:00:00.000+0100",
+        },
+    ]
+
+
+@responses.activate
+def test_search_tasks_tool_passes_filters(server):
+    responses.add(responses.GET, f"{BASE}/search/jql", json={"issues": []})
+
+    assert server.search_tasks(text="seguridad", assignee="others") == []
+
+    assert 'text ~ "seguridad"' in responses.calls[0].request.params["jql"]
+
+
+def test_search_tasks_tool_wraps_errors(server):
+    result = server.search_tasks(assignee="Ana")
+
+    assert len(result) == 1
+    assert "assignee inválido" in result[0]["error"]
+
+
+@responses.activate
+def test_search_tasks_text_with_order_by_words_stays_inside_quotes(client):
+    params = _search_jql(client, text="ORDER BY fecha", labels=["seguridad"])
+
+    assert params["jql"] == (
+        'project = PROJ AND text ~ "ORDER BY fecha" AND statusCategory != Done '
+        'AND labels IN ("seguridad") ORDER BY updated DESC'
+    )

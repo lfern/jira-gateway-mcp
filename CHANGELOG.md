@@ -8,6 +8,16 @@ git.
 
 ## [Sin publicar]
 
+### Añadido
+- `search_tasks`: busca tareas del proyecto de cualquier persona, para saber
+  si alguien ya lleva una. Filtros opcionales: `text` (`text ~`, solo
+  letras, dígitos, espacios y `. , '`, hasta 100 caracteres), `assignee`
+  (`any`, `me`, `unassigned`, `others`; valores cerrados), `statuses`,
+  `labels` (sin espacios, comillas ni barras invertidas) e `include_done`.
+  Hasta 50 resultados por `updated` descendente, con `assignee` y
+  `updated`. La JQL se sigue montando en el gateway; un filtro inválido
+  falla sin llamar a Jira. Solo lectura.
+
 ## [0.10.0] - 2026-12-10
 
 ### Añadido

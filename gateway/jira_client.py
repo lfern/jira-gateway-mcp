@@ -20,6 +20,25 @@ _STATUS_NAME_RE = re.compile(r"^[\w][\w .()/-]{0,59}$")
 # Las etiquetas de Jira no admiten espacios.
 _LABEL_RE = re.compile(r"^[^\s]{1,255}$")
 
+# Etiqueta que va entre comillas en la JQL de search_tasks: además de lo de
+# _LABEL_RE, sin comillas ni barras invertidas, que romperían la query.
+_SEARCH_LABEL_RE = re.compile(r'[^\s"\\]{1,255}')
+
+# Texto libre para `text ~ "..."`: letras (con tildes), dígitos, espacios y
+# poca puntuación. Sin comillas ni barras invertidas (romperían la JQL) ni
+# caracteres especiales de Lucene (+ - ! ( ) { } [ ] ^ ~ * ? : / & |).
+_SEARCH_TEXT_RE = re.compile(r"[\w][\w .,']{0,99}")
+SEARCH_TEXT_MAX_LEN = 100
+
+# search_tasks: valores cerrados de `assignee` y su cláusula JQL fija.
+_ASSIGNEE_CLAUSES = {
+    "any": None,
+    "me": "assignee = currentUser()",
+    "unassigned": "assignee IS EMPTY",
+    "others": "assignee IS NOT EMPTY AND assignee != currentUser()",
+}
+SEARCH_MAX_RESULTS = 50
+
 # Duración de un worklog: "2h", "45m", "1h 30m", "1.5h". Sin días ni
 # semanas a propósito: en Jira dependen de la config del sitio (1d = 8h o
 # no), y así el preview muestra exactamente lo que se guarda.
@@ -56,6 +75,22 @@ def validate_labels(labels: list[str]) -> None:
     for label in labels:
         if not isinstance(label, str) or not _LABEL_RE.match(label):
             raise JiraError(f"etiqueta inválida: {label!r} (sin espacios, 1-255 caracteres)")
+
+
+def validate_search_text(text: str) -> None:
+    if not isinstance(text, str) or not _SEARCH_TEXT_RE.fullmatch(text):
+        raise JiraError(
+            f"texto de búsqueda inválido: {text!r} (letras, dígitos, espacios y . , ' "
+            f"— sin comillas, barras ni símbolos; máximo {SEARCH_TEXT_MAX_LEN} caracteres)"
+        )
+
+
+def validate_search_labels(labels: list[str]) -> None:
+    for label in labels:
+        if not isinstance(label, str) or not _SEARCH_LABEL_RE.fullmatch(label):
+            raise JiraError(
+                f"etiqueta inválida para buscar: {label!r} (sin espacios, comillas ni barras invertidas)"
+            )
 
 
 def parse_duration(text: str) -> int:
@@ -375,37 +410,85 @@ class JiraClient:
         opcionalmente solo en los estados indicados."""
         return self._search_open("assignee IS EMPTY", statuses)
 
+    def search_tasks(
+        self,
+        text: str | None = None,
+        assignee: str = "any",
+        statuses: list[str] | None = None,
+        labels: list[str] | None = None,
+        include_done: bool = False,
+    ) -> list[dict]:
+        """Tareas del proyecto configurado de cualquier persona, con filtros
+        opcionales. La JQL se monta aquí: lo que entra de fuera son valores
+        cerrados (`assignee`, `include_done`) o validados sin comillas
+        (texto, estados, etiquetas), que van entre comillas."""
+        if assignee not in _ASSIGNEE_CLAUSES:
+            raise JiraError(f"assignee inválido: {assignee!r} (usa uno de {sorted(_ASSIGNEE_CLAUSES)})")
+        clauses = []
+        if _ASSIGNEE_CLAUSES[assignee]:
+            clauses.append(_ASSIGNEE_CLAUSES[assignee])
+        if text is not None:
+            validate_search_text(text)
+            clauses.append(f'text ~ "{text}"')
+        jql = self._build_jql(clauses, statuses, include_done, labels)
+        issues = self._search(jql, "summary,status,labels,assignee,updated", SEARCH_MAX_RESULTS)
+        return [
+            {
+                **self._compact_task(i),
+                "assignee": (i["fields"].get("assignee") or {}).get("displayName"),
+                "updated": i["fields"].get("updated"),
+            }
+            for i in issues
+        ]
+
     def _search_open(self, assignee_clause: str, statuses: list[str] | None) -> list[dict]:
-        """La JQL es fija; lo único que entra de fuera son nombres de estado
-        ya validados (sin comillas), que van entre comillas en un `IN`."""
-        status_clause = ""
+        jql = self._build_jql([assignee_clause], statuses, include_done=False)
+        return [self._compact_task(i) for i in self._search(jql, "summary,status,labels")]
+
+    def _build_jql(
+        self,
+        clauses: list[str],
+        statuses: list[str] | None,
+        include_done: bool,
+        labels: list[str] | None = None,
+    ) -> str:
+        """La JQL es fija; lo único que entra de fuera son cláusulas montadas
+        aquí y nombres de estado y etiquetas ya validados (sin comillas), que
+        van entre comillas en un `IN`."""
+        parts = [f"project = {self.cfg.project_key}", *clauses]
+        if not include_done:
+            parts.append("statusCategory != Done")
         if statuses:
             for st in statuses:
                 validate_status_name(st)
-            status_clause = " AND status IN (" + ", ".join(f'"{st}"' for st in statuses) + ")"
-        jql = (
-            f"project = {self.cfg.project_key} AND {assignee_clause} "
-            f"AND statusCategory != Done{status_clause} ORDER BY updated DESC"
-        )
+            parts.append("status IN (" + ", ".join(f'"{st}"' for st in statuses) + ")")
+        if labels:
+            validate_search_labels(labels)
+            parts.append("labels IN (" + ", ".join(f'"{l}"' for l in labels) + ")")
+        return " AND ".join(parts) + " ORDER BY updated DESC"
+
+    def _search(self, jql: str, fields: str, max_results: int | None = None) -> list[dict]:
+        params = {"jql": jql, "fields": fields}
+        if max_results is not None:
+            params["maxResults"] = max_results
         resp = requests.get(
             f"{self.cfg.jira_api_base}/rest/api/3/search/jql",
             headers=self._headers(),
-            params={"jql": jql, "fields": "summary,status,labels"},
+            params=params,
             timeout=15,
         )
         if not resp.ok:
             raise JiraError(f"Jira {resp.status_code}: {resp.text}")
+        return resp.json().get("issues", [])
 
-        issues = resp.json().get("issues", [])
-        return [
-            {
-                "key": i["key"],
-                "summary": i["fields"]["summary"],
-                "status": i["fields"]["status"]["name"],
-                "labels": i["fields"].get("labels") or [],
-            }
-            for i in issues
-        ]
+    @staticmethod
+    def _compact_task(issue: dict) -> dict:
+        return {
+            "key": issue["key"],
+            "summary": issue["fields"]["summary"],
+            "status": issue["fields"]["status"]["name"],
+            "labels": issue["fields"].get("labels") or [],
+        }
 
     def transition_issue(self, issue_key: str, target_status: str) -> None:
         """`target_status` puede ser el nombre de la transición o el del

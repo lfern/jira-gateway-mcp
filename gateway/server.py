@@ -86,6 +86,34 @@ def list_unassigned_tasks(statuses: list[str] | None = None) -> list[dict]:
 
 
 @mcp.tool()
+def search_tasks(
+    text: str | None = None,
+    assignee: str = "any",
+    statuses: list[str] | None = None,
+    labels: list[str] | None = None,
+    include_done: bool = False,
+) -> list[dict]:
+    """Busca tareas del proyecto configurado, de cualquier persona (sirve
+    para saber si alguien ya lleva una tarea). Solo lectura. Todos los
+    filtros son opcionales y se combinan con AND:
+    - `text`: palabras a buscar con el buscador de texto de Jira (resumen,
+      descripción y comentarios). Solo letras, dígitos, espacios y . , ' —
+      sin comillas ni símbolos; máximo 100 caracteres.
+    - `assignee`: "any" (por defecto), "me", "unassigned" u "others"
+      (asignadas a otra persona). No acepta nombres.
+    - `statuses`: nombres exactos de estado, como en list_my_tasks.
+    - `labels`: tareas con alguna de estas etiquetas.
+    - `include_done`: con True incluye también las cerradas.
+    Devuelve como máximo 50, las más recientes primero: clave, resumen,
+    estado, labels, `assignee` (nombre visible o null) y `updated`.
+    No acepta JQL: la consulta se monta en el gateway."""
+    try:
+        return _jira.search_tasks(text, assignee, statuses, labels, include_done)
+    except JiraError as e:
+        return [{"error": str(e)}]
+
+
+@mcp.tool()
 def create_task(
     summary: str,
     description: str = "",

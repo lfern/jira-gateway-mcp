@@ -1,7 +1,7 @@
 # jira-gateway
 
 MCP local que expone acciones al agente: `list_my_tasks`,
-`list_unassigned_tasks`, `get_task`, `list_task_comments`, `create_task`,
+`list_unassigned_tasks`, `search_tasks`, `get_task`, `list_task_comments`, `create_task`,
 `update_task` y `add_comment` (las tres con confirmación obligatoria en dos
 pasos), `assign_task` (solo a ti y solo si está sin asignar), `start_task`,
 `transition_task`, y `list_worklogs`, `add_worklog`, `update_worklog` y
@@ -495,6 +495,15 @@ falta ir a adivinarlo desde un 403 pelado.
    Selected for Development?" → `list_my_tasks` con
    `statuses=["Selected for Development"]` (igual en `list_unassigned_tasks`).
    Las dos devuelven clave, resumen, estado y labels.
+   "¿Alguien lleva ya algo de seguridad?" → `search_tasks` con
+   `labels=["seguridad"]` o `text="seguridad"`, y `assignee="others"` para
+   ver solo las de otras personas (`"any"` por defecto, `"me"`,
+   `"unassigned"`). Admite también `statuses` e `include_done=True` para
+   incluir las cerradas. Devuelve hasta 50, las más recientes primero, con
+   `assignee` (nombre visible o null) y `updated` además de lo de arriba.
+   `text` usa el buscador de texto de Jira (resumen, descripción y
+   comentarios) y solo admite letras, dígitos, espacios y `. , '`, hasta
+   100 caracteres.
 2. "Crea una tarea para X" → `create_task` (sin `confirm`) → el agente te
    enseña el preview (proyecto, tipo, resumen, descripción, etiquetas) → si
    dices que sí, el agente vuelve a llamar a `create_task` con `confirm=True`
@@ -578,9 +587,11 @@ mensaje de un commit antes de confirmarlo.
 - **Catálogo cerrado de tools**: solo lo que aparece arriba, nada toca git
   ni ejecuta comandos arbitrarios. No hay "ejecuta este comando" genérico,
   ni JQL libre en Jira, ni query BBQL libre en Bitbucket. Los filtros por
-  estado (`statuses`) y por rama (`source_branch`) solo aceptan nombres que
-  pasan una validación sin comillas, y se insertan entre comillas en una
-  query fija: no se puede salir del proyecto ni del repo.
+  estado (`statuses`) y por rama (`source_branch`), y el texto y las
+  etiquetas de `search_tasks`, solo aceptan valores que pasan una
+  validación sin comillas ni barras invertidas, y se insertan entre
+  comillas en una query fija; `assignee` solo admite valores cerrados: no
+  se puede salir del proyecto ni del repo.
 - **Bitbucket con allowlist dura de repos** (`BITBUCKET_ALLOWED_REPOS`):
   el token puede tener acceso a más repos del workspace de los que quieres
   que el agente toque; la allowlist es la barrera, no el scope del token.
