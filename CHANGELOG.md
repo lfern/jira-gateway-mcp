@@ -8,6 +8,8 @@ git.
 
 ## [Sin publicar]
 
+## [0.12.0] - 2026-12-17
+
 ### Añadido
 - `list_task_history`: el historial de cambios de una tarea, del más
   antiguo al más nuevo, una entrada por campo (`change_id`, `author`,
@@ -19,6 +21,9 @@ git.
   el final del log de cualquier paso, también de los que salen bien. Llega
   en `log_step`; en ese caso `failed_step` va sin log. Cada elemento de
   `steps` trae ahora su `number` (desde 1).
+
+### Cambiado
+- README: el ejemplo de instalación con `uvx` apunta a `v0.12.0`.
 
 ## [0.11.0] - 2026-12-14
 
@@ -253,7 +258,8 @@ git.
   libre. `start_task` estaba escrito pero no quedaba registrado como tool
   (corregido en la 0.2.0).
 
-[Sin publicar]: https://github.com/lfern/jira-gateway-mcp/compare/v0.11.0...HEAD
+[Sin publicar]: https://github.com/lfern/jira-gateway-mcp/compare/v0.12.0...HEAD
+[0.12.0]: https://github.com/lfern/jira-gateway-mcp/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/lfern/jira-gateway-mcp/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/lfern/jira-gateway-mcp/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/lfern/jira-gateway-mcp/compare/v0.8.0...v0.9.0
