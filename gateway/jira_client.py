@@ -50,6 +50,16 @@ MAX_WORKLOG_SECONDS = 12 * 3600
 # Jira usa ids numéricos para los worklogs.
 _WORKLOG_ID_RE = re.compile(r"^\d{1,20}$")
 
+# list_task_history: como mucho los últimos HISTORY_MAX_CHANGES cambios (cada
+# uno puede tocar varios campos), en páginas de 100, el máximo de Jira. Los
+# valores largos (p. ej. descripciones) se recortan a HISTORY_MAX_VALUE_LEN.
+HISTORY_MAX_CHANGES = 500
+_HISTORY_PAGE_SIZE = 100
+HISTORY_MAX_VALUE_LEN = 300
+# Filtro `fields`: id (status, customfield_10016) o nombre (Story Points).
+_HISTORY_FIELD_RE = re.compile(r"[\w][\w .()-]{0,59}")
+_HISTORY_MAX_FIELDS = 20
+
 # Por defecto Jira resta lo apuntado de la estimación restante: igual que
 # al apuntar horas desde la web, así que el equipo no nota diferencia.
 _ADJUST_ESTIMATE = {"adjustEstimate": "auto"}
@@ -189,6 +199,28 @@ def _adf_to_text(node: dict) -> str:
     if node.get("type") == "paragraph":
         text += "\n"
     return text
+
+
+def validate_history_fields(fields: list[str] | None) -> set[str] | None:
+    """Campos por los que filtrar el historial, en minúsculas. None = todos."""
+    if fields is None:
+        return None
+    if (
+        not isinstance(fields, list)
+        or not 1 <= len(fields) <= _HISTORY_MAX_FIELDS
+        or not all(isinstance(f, str) and _HISTORY_FIELD_RE.fullmatch(f.strip()) for f in fields)
+    ):
+        raise JiraError(
+            f"fields inválido: {fields!r} (lista de 1 a {_HISTORY_MAX_FIELDS} ids o nombres "
+            "de campo, p. ej. ['status'])"
+        )
+    return {f.strip().casefold() for f in fields}
+
+
+def _short_value(value: str | None) -> str | None:
+    if value is None or len(value) <= HISTORY_MAX_VALUE_LEN:
+        return value
+    return value[:HISTORY_MAX_VALUE_LEN] + "…"
 
 
 def _compact_attachment(a: dict) -> dict:
@@ -546,6 +578,69 @@ class JiraClient:
             }
             for c in comments
         ]
+
+    def _changelog_page(self, issue_key: str, start_at: int) -> dict:
+        resp = requests.get(
+            f"{self.cfg.jira_api_base}/rest/api/3/issue/{issue_key}/changelog",
+            headers=self._headers(),
+            params={"startAt": start_at, "maxResults": _HISTORY_PAGE_SIZE},
+            timeout=15,
+        )
+        if not resp.ok:
+            raise JiraError(f"no pude leer el historial de {issue_key}: {resp.status_code}")
+        return resp.json()
+
+    def get_history(self, issue_key: str, fields: list[str] | None = None) -> dict:
+        """Historial de cambios de un issue, del más antiguo al más nuevo:
+        una entrada por campo cambiado. Si hay más de HISTORY_MAX_CHANGES
+        cambios, se quedan los más recientes y `truncated` es True."""
+        wanted = validate_history_fields(fields)
+        self._get_issue_fields(issue_key, [])
+
+        # Jira devuelve el changelog del más antiguo al más nuevo. Si hay más
+        # cambios que el tope, se empieza más adelante para quedarse con los
+        # últimos, que suelen ser los que importan.
+        page = self._changelog_page(issue_key, 0)
+        total = page.get("total", 0)
+        start = max(0, total - HISTORY_MAX_CHANGES)
+        if start:
+            page = self._changelog_page(issue_key, start)
+
+        histories: list[dict] = []
+        for _ in range(HISTORY_MAX_CHANGES // _HISTORY_PAGE_SIZE + 1):
+            values = page.get("values", [])
+            histories.extend(values)
+            if page.get("isLast", True) or not values or len(histories) >= HISTORY_MAX_CHANGES:
+                break
+            page = self._changelog_page(issue_key, start + len(histories))
+        histories = histories[:HISTORY_MAX_CHANGES]
+
+        entries = []
+        for h in histories:
+            author = (h.get("author") or {}).get("displayName")
+            for item in h.get("items", []):
+                field, field_id = item.get("field"), item.get("fieldId")
+                if wanted is not None and not (
+                    (field or "").casefold() in wanted or (field_id or "").casefold() in wanted
+                ):
+                    continue
+                entries.append(
+                    {
+                        "change_id": h.get("id"),
+                        "author": author,
+                        "created": h.get("created"),
+                        "field": field,
+                        "field_id": field_id,
+                        "from": _short_value(item.get("fromString")),
+                        "to": _short_value(item.get("toString")),
+                    }
+                )
+        return {
+            "issue_key": issue_key,
+            "entries": entries,
+            "total_changes": total,
+            "truncated": start > 0 or len(histories) < total,
+        }
 
     def _find_user(self, issue_key: str, name: str) -> dict:
         """Busca a una persona por nombre (o parte) entre quienes pueden ver

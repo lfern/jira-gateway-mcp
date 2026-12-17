@@ -1,7 +1,7 @@
 # jira-gateway
 
 MCP local que expone acciones al agente: `list_my_tasks`,
-`list_unassigned_tasks`, `search_tasks`, `get_task`, `list_task_comments`, `create_task`,
+`list_unassigned_tasks`, `search_tasks`, `get_task`, `list_task_comments`, `list_task_history`, `create_task`,
 `update_task` y `add_comment` (las tres con confirmación obligatoria en dos
 pasos), `assign_task` (solo a ti y solo si está sin asignar), `start_task`,
 `transition_task`, y `list_worklogs`, `add_worklog`, `update_worklog` y
@@ -538,7 +538,12 @@ falta ir a adivinarlo desde un 403 pelado.
    `assign_task` → te la asigna a ti si estaba sin asignar, y así ya puedes
    hacer `start_task`.
 8. "¿Qué comentarios tiene la PROJ-123?" → `list_task_comments` (solo
-   lectura, autor/fecha/texto en orden cronológico).
+   lectura, autor/fecha/texto en orden cronológico). "¿Cuándo pasó la
+   PROJ-123 a In Progress?" → `list_task_history` con `fields=["status"]`
+   (solo lectura): cada cambio con autor, fecha, campo, valor de antes y de
+   después, del más antiguo al más nuevo. Sin `fields`, todos los campos.
+   Lee como mucho los últimos 500 cambios y marca `truncated` si hay más;
+   los valores largos se recortan a 300 caracteres.
 9. "Comenta en la PROJ-123 que..." → `add_comment` (sin `confirm`) → el
    agente te enseña el preview del texto → si dices que sí, vuelve a llamar
    con `confirm=True` para publicarlo. Con `mention_me=True` el comentario

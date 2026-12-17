@@ -9,6 +9,12 @@ git.
 ## [Sin publicar]
 
 ### Añadido
+- `list_task_history`: el historial de cambios de una tarea, del más
+  antiguo al más nuevo, una entrada por campo (`change_id`, `author`,
+  `created`, `field`, `field_id`, `from`, `to`). `fields` filtra por id o
+  nombre de campo (p. ej. `["status"]`). Pagina hasta los últimos 500
+  cambios y marca `truncated`; los valores largos se recortan a 300
+  caracteres. Comprueba que la tarea sigue en el proyecto. Solo lectura.
 - `get_pipeline`: parámetro `log_step` (nombre o número de paso) para leer
   el final del log de cualquier paso, también de los que salen bien. Llega
   en `log_step`; en ese caso `failed_step` va sin log. Cada elemento de
