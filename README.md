@@ -469,17 +469,24 @@ dispararlos de nuevo, uno por llamada):
   vacía hace fallar la tool siempre (nunca "cualquier pipeline del repo"),
   precisamente para que un agente no pueda disparar por error algo como un
   deploy a producción.
-- `get_pipeline(build_number, repo_slug=None, log_lines=80)` — solo
+- `get_pipeline(build_number, repo_slug=None, log_lines=80, log_step=None)` — solo
   lectura: `state` (PENDING/IN_PROGRESS/COMPLETED) y `result`
   (SUCCESSFUL/FAILED/..., solo cuando ya terminó), más lo necesario para
   diagnosticar un fallo sin abrir Bitbucket: rama o tag (`ref_type`,
   `ref_name`), `commit`, `selector_type` y `pattern`, `pull_request` en los
-  pipelines de PR, `trigger`, `creator`, fechas y duración; `steps` (nombre,
+  pipelines de PR, `trigger`, `creator`, fechas y duración; `steps` (número, nombre,
   estado, resultado y duración de cada paso) y `failed_step`, el primer paso
   con resultado FAILED o ERROR, con `log_tail`: las últimas `log_lines`
   líneas de su log (tope 300; 0 = sin log). Del log solo se descargan los
   últimos 64 KiB. Si no se pueden leer los pasos o el log, devuelve igual el
   resto y lo explica en `warnings`.
+
+  Con `log_step` (nombre exacto del paso, sin distinguir mayúsculas, o su
+  número en `steps`, desde 1) lee el log de ese paso aunque haya salido
+  bien, por ejemplo para ver los avisos de un paso en verde. Llega en
+  `log_step` (`number`, `name`, `result`, `log_tail`), y `failed_step` va
+  entonces sin log: solo se lee uno por llamada. Si el paso no existe o el
+  nombre está repetido, `warnings` dice cuáles hay.
 
   Ojo: el log llega al agente tal cual. Bitbucket oculta las variables
   *secured*, pero cualquier otro secreto que un script imprima sí aparece.

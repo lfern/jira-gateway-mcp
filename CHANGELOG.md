@@ -8,6 +8,12 @@ git.
 
 ## [Sin publicar]
 
+### Añadido
+- `get_pipeline`: parámetro `log_step` (nombre o número de paso) para leer
+  el final del log de cualquier paso, también de los que salen bien. Llega
+  en `log_step`; en ese caso `failed_step` va sin log. Cada elemento de
+  `steps` trae ahora su `number` (desde 1).
+
 ## [0.11.0] - 2026-12-14
 
 ### Añadido

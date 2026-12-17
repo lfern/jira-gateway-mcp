@@ -43,7 +43,7 @@ _PR_COMMENTS_MAX = 500
 
 
 # get_pipeline: resultados de paso que cuentan como fallo, y cuánto log se
-# lee del paso fallido (solo el final, con Range).
+# lee de un paso (solo el final, con Range).
 _FAILED_STEP_RESULTS = ("FAILED", "ERROR")
 _DEFAULT_LOG_LINES = 80
 _MAX_LOG_LINES = 300
@@ -148,6 +148,19 @@ def _parse_api_datetime(value: str | None) -> datetime | None:
     except ValueError:
         return None
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+
+def validate_log_step(log_step: str | int | None) -> str | int | None:
+    """Nombre del paso o su número (desde 1). None = el paso fallido."""
+    if log_step is None:
+        return None
+    if isinstance(log_step, str) and log_step.strip():
+        return log_step.strip()
+    if isinstance(log_step, int) and not isinstance(log_step, bool) and log_step >= 1:
+        return log_step
+    raise BitbucketError(
+        f"log_step inválido: {log_step!r} (nombre del paso o su número, empezando en 1)."
+    )
 
 
 def validate_log_lines(log_lines: int) -> int:
@@ -626,15 +639,24 @@ class BitbucketClient:
             ),
         }
 
-    def get_pipeline(self, repo_slug: str, build_number: int, log_lines: int = _DEFAULT_LOG_LINES) -> dict:
+    def get_pipeline(
+        self,
+        repo_slug: str,
+        build_number: int,
+        log_lines: int = _DEFAULT_LOG_LINES,
+        log_step: str | int | None = None,
+    ) -> dict:
         """Solo lectura. Estado del pipeline más lo necesario para
         diagnosticarlo sin abrir Bitbucket: rama/tag o PR, commit, pipeline
         custom, pasos y, si un paso ha fallado, el final de su log
-        (`log_lines` líneas; 0 = sin log). Si fallan las llamadas de pasos o
-        log, se devuelve igual lo principal con `warnings`."""
+        (`log_lines` líneas; 0 = sin log). Con `log_step` (nombre o número
+        de paso) se lee el log de ese paso, haya salido bien o mal, en vez
+        del fallido. Si fallan las llamadas de pasos o log, o el paso no
+        existe, se devuelve igual lo principal con `warnings`."""
         validate_repo_slug(repo_slug, self.cfg)
         build_number = validate_build_number(build_number)
         log_lines = validate_log_lines(log_lines)
+        log_step = validate_log_step(log_step)
 
         resp = requests.get(
             f"{self._repo_url(repo_slug)}/pipelines/{build_number}",
@@ -676,21 +698,36 @@ class BitbucketClient:
             warnings.append(f"No se pudieron leer los pasos: {e}")
 
         if raw_steps is not None:
-            result["steps"] = [_compact_step(s) for s in raw_steps]
+            result["steps"] = [_compact_step(s, n) for n, s in enumerate(raw_steps, 1)]
             failed = next(
                 (s for s in raw_steps if _step_result(s) in _FAILED_STEP_RESULTS), None
             )
             result["failed_step"] = None
             if failed is not None:
-                failed_step = {"name": failed.get("name"), "result": _step_result(failed)}
-                if log_lines:
-                    try:
-                        failed_step["log_tail"] = self._step_log_tail(
-                            f"{pipeline_url}/steps/{failed['uuid']}/log", log_lines
-                        )
-                    except (BitbucketError, requests.RequestException) as e:
-                        warnings.append(f"No se pudo leer el log del paso {failed.get('name')!r}: {e}")
-                result["failed_step"] = failed_step
+                result["failed_step"] = {"name": failed.get("name"), "result": _step_result(failed)}
+
+            # Solo se lee un log: el del paso pedido o, si no, el del fallido.
+            log_source, log_target = failed, result["failed_step"]
+            if log_step is not None:
+                log_source = log_target = None
+                try:
+                    number = _find_step(raw_steps, log_step)
+                    log_source = raw_steps[number - 1]
+                    log_target = {
+                        "number": number,
+                        "name": log_source.get("name"),
+                        "result": _step_result(log_source),
+                    }
+                except BitbucketError as e:
+                    warnings.append(str(e))
+                result["log_step"] = log_target
+            if log_source is not None and log_lines:
+                try:
+                    log_target["log_tail"] = self._step_log_tail(
+                        f"{pipeline_url}/steps/{log_source['uuid']}/log", log_lines
+                    )
+                except (BitbucketError, requests.RequestException) as e:
+                    warnings.append(f"No se pudo leer el log del paso {log_source.get('name')!r}: {e}")
 
         if warnings:
             result["warnings"] = warnings
@@ -737,8 +774,30 @@ def _step_result(step: dict) -> str | None:
     return ((step.get("state") or {}).get("result") or {}).get("name")
 
 
-def _compact_step(step: dict) -> dict:
+def _find_step(steps: list[dict], wanted: str | int) -> int:
+    """Número (desde 1) del paso pedido. Un texto se busca primero como
+    nombre, sin distinguir mayúsculas, y si son solo dígitos, como número."""
+    if isinstance(wanted, str):
+        matches = [
+            n for n, s in enumerate(steps, 1)
+            if (s.get("name") or "").strip().casefold() == wanted.casefold()
+        ]
+        if len(matches) == 1:
+            return matches[0]
+        if matches:
+            raise BitbucketError(
+                f"Hay varios pasos con el nombre {wanted!r}: usa su número en log_step {matches}."
+            )
+    number = int(wanted) if isinstance(wanted, int) or re.fullmatch(r"[0-9]{1,6}", wanted) else 0
+    if 1 <= number <= len(steps):
+        return number
+    available = ", ".join(f"{n}: {s.get('name')!r}" for n, s in enumerate(steps, 1)) or "ninguno"
+    raise BitbucketError(f"No existe el paso {wanted!r} en este pipeline. Pasos: {available}.")
+
+
+def _compact_step(step: dict, number: int) -> dict:
     return {
+        "number": number,
         "name": step.get("name"),
         "state": (step.get("state") or {}).get("name"),
         "result": _step_result(step),

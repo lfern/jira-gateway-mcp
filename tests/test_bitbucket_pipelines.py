@@ -8,6 +8,7 @@ from gateway.bitbucket_client import (
     BitbucketError,
     validate_build_number,
     validate_log_lines,
+    validate_log_step,
     validate_pipeline_pattern,
     validate_ref_type,
 )
@@ -308,7 +309,9 @@ def test_get_pipeline_failed_returns_branch_commit_steps_and_log_tail(cfg):
     assert detail["creator"] == "Ana"
     assert detail["duration_seconds"] == 240
     assert [s["name"] for s in detail["steps"]] == ["build", "test", "deploy"]
-    assert detail["steps"][2] == {"name": "deploy", "state": "NOT_RUN", "result": None, "duration_seconds": None}
+    assert detail["steps"][2] == {
+        "number": 3, "name": "deploy", "state": "NOT_RUN", "result": None, "duration_seconds": None,
+    }
     assert detail["failed_step"] == {
         "name": "test",
         "result": "FAILED",
@@ -402,3 +405,71 @@ def test_get_pipeline_log_error_still_returns_failed_step(cfg):
     assert detail["failed_step"] == {"name": "test", "result": "FAILED"}
     assert "log" in detail["warnings"][0]
     assert cfg.bitbucket_api_token not in detail["warnings"][0]
+
+
+# --- get_pipeline: log_step ----------------------------------------------------
+
+
+def test_validate_log_step():
+    assert validate_log_step(None) is None
+    assert validate_log_step(2) == 2
+    assert validate_log_step(" build ") == "build"
+    for bad in (0, -1, True, 1.5, "", "  "):
+        with pytest.raises(BitbucketError, match="log_step"):
+            validate_log_step(bad)
+
+
+def _add_log(step_uuid, body):
+    responses.add(
+        responses.GET, f"{_PIPE_URL}/%7Bpipeline-uuid%7D/steps/%7B{step_uuid}%7D/log", body=body, status=206
+    )
+
+
+@pytest.mark.parametrize("log_step", ["verificar-procesos-pre", "Verificar-Procesos-PRE", 2, "2"])
+@responses.activate
+def test_get_pipeline_log_step_reads_successful_step(cfg, log_step):
+    body = _pipeline_body(build_number=7, state_name="COMPLETED", result_name="SUCCESSFUL")
+    responses.add(responses.GET, f"{_PIPE_URL}/7", json=body, status=200)
+    _add_steps([_step("build"), _step("verificar-procesos-pre", uuid="{step-verif}")])
+    _add_log("step-verif", b"uno\nAVISO: dos\ntres")
+
+    detail = BitbucketClient(cfg).get_pipeline("refunder-react", 7, log_lines=2, log_step=log_step)
+
+    assert detail["log_step"] == {
+        "number": 2,
+        "name": "verificar-procesos-pre",
+        "result": "SUCCESSFUL",
+        "log_tail": "AVISO: dos\ntres",
+    }
+    assert detail["failed_step"] is None
+    assert "warnings" not in detail
+
+
+@responses.activate
+def test_get_pipeline_log_step_reads_only_that_log_when_another_failed(cfg):
+    responses.add(responses.GET, f"{_PIPE_URL}/7", json=_failed_pipeline_body(_REF_TARGET), status=200)
+    _add_steps([_step("build", uuid="{step-build}"), _step("test", result_name="FAILED")])
+    _add_log("step-build", b"ok")
+
+    detail = BitbucketClient(cfg).get_pipeline("refunder-react", 7, log_step="build")
+
+    assert detail["log_step"]["log_tail"] == "ok"
+    assert detail["failed_step"] == {"name": "test", "result": "FAILED"}
+    assert len(responses.calls) == 3
+
+
+@pytest.mark.parametrize(
+    "log_step, expected",
+    [("nope", "No existe"), (9, "No existe"), ("test", "varios pasos")],
+)
+@responses.activate
+def test_get_pipeline_log_step_unknown_or_ambiguous_warns(cfg, log_step, expected):
+    responses.add(responses.GET, f"{_PIPE_URL}/7", json=_failed_pipeline_body(_REF_TARGET), status=200)
+    _add_steps([_step("build"), _step("test"), _step("test")])
+
+    detail = BitbucketClient(cfg).get_pipeline("refunder-react", 7, log_step=log_step)
+
+    assert detail["log_step"] is None
+    assert len(detail["steps"]) == 3
+    assert expected in detail["warnings"][0]
+    assert len(responses.calls) == 2
